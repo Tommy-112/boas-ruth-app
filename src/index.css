@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+@theme {
+  --color-brand-main: #3E0F8D;
+  --color-brand-secondary: #9564DD;
+  --color-brand-accent: #E4DA72;
+  --color-brand-bg: #EEEEEE;
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+html {
+  background-color: #EEEEEE;
+  overflow-x: hidden;
+  max-width: 100vw;
+  width: 100%;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  background-color: #EEEEEE;
+  color: #1a1a2e;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  margin: 0;
+  padding: 0;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+  max-width: 100vw;
+  width: 100%;
+  position: relative;
+  touch-action: manipulation;
+}
+
+#root {
+  overflow-x: hidden;
+  max-width: 100vw;
+  width: 100%;
+  min-height: 100vh;
+  position: relative;
+}
+
+@keyframes panLeftToRight {
+  0% {
+    background-position: 0% 15%;
+  }
+  100% {
+    background-position: 100% 15%;
+  }
+}
+
+.login-scrolling-bg {
+  background-image: url('./assets/images/background.jpg');
+  background-repeat: repeat-x;
+  background-size: auto 140%;
+  background-position: 0% 15%;
+  animation: panLeftToRight 45s linear infinite alternate;
+}

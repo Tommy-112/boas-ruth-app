@@ -1,0 +1,377 @@
+import type { User } from 'firebase/auth';
+import firebaseConfig from '../../firebase-applet-config.json';
+import { PenjadwalanKlien, JadwalPengasuh } from '../types';
+
+// Client ID from Google Cloud Console (BOASapp project)
+const GOOGLE_CLIENT_ID =
+  firebaseConfig.oAuthClientId ||
+  '43541590470-sqmcf6jrjp6dlfdqku38igj8031cmjj2.apps.googleusercontent.com';
+
+// Cache in memory and sessionStorage
+let cachedAccessToken: string | null = null;
+let currentGoogleUser: User | null = null;
+
+// Try to restore from sessionStorage on page load
+try {
+  const savedToken = sessionStorage.getItem('gcal_token');
+  const savedUser = sessionStorage.getItem('gcal_user');
+  if (savedToken && savedUser) {
+    cachedAccessToken = savedToken;
+    currentGoogleUser = JSON.parse(savedUser) as User;
+  }
+} catch {
+  // Ignore sessionStorage errors
+}
+
+type AuthSuccessCallback = (user: User, token: string) => void;
+type AuthFailureCallback = () => void;
+const listeners = new Set<{ onAuthSuccess?: AuthSuccessCallback; onAuthFailure?: AuthFailureCallback }>();
+
+const notifyAuthListeners = (user: User | null, token: string | null) => {
+  listeners.forEach(({ onAuthSuccess, onAuthFailure }) => {
+    if (user && token) {
+      if (onAuthSuccess) onAuthSuccess(user, token);
+    } else {
+      if (onAuthFailure) onAuthFailure();
+    }
+  });
+};
+
+// Dynamically load Google Identity Services script
+const loadGsiScript = (): Promise<void> => {
+  return new Promise((resolve, reject) => {
+    if (typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2) {
+      return resolve();
+    }
+    if (typeof document === 'undefined') return resolve();
+
+    const existing = document.getElementById('google-gsi-client');
+    if (existing) {
+      existing.addEventListener('load', () => resolve());
+      existing.addEventListener('error', (e) => reject(e));
+      return;
+    }
+
+    const script = document.createElement('script');
+    script.id = 'google-gsi-client';
+    script.src = 'https://accounts.google.com/gsi/client';
+    script.async = true;
+    script.defer = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Gagal memuat Google Identity Services script.'));
+    document.head.appendChild(script);
+  });
+};
+
+export const initGoogleCalendarAuth = (
+  onAuthSuccess?: AuthSuccessCallback,
+  onAuthFailure?: AuthFailureCallback
+) => {
+  const listener = { onAuthSuccess, onAuthFailure };
+  listeners.add(listener);
+
+  // If already authenticated in memory/session, notify immediately
+  if (currentGoogleUser && cachedAccessToken) {
+    if (onAuthSuccess) onAuthSuccess(currentGoogleUser, cachedAccessToken);
+  }
+
+  // Pre-load GSI script in background
+  loadGsiScript().catch((err) => console.warn('GSI Script preload notice:', err));
+
+  return () => {
+    listeners.delete(listener);
+  };
+};
+
+export const signInWithGoogleCalendar = async (): Promise<{
+  user: User;
+  accessToken: string;
+} | null> => {
+  await loadGsiScript();
+
+  if (typeof window === 'undefined' || !(window as any).google?.accounts?.oauth2) {
+    throw new Error('Google Identity Services belum siap. Harap muat ulang halaman.');
+  }
+
+  return new Promise((resolve, reject) => {
+    try {
+      const tokenClient = (window as any).google.accounts.oauth2.initTokenClient({
+        client_id: GOOGLE_CLIENT_ID,
+        scope: 'https://www.googleapis.com/auth/calendar.events email profile openid',
+        callback: async (tokenResponse: any) => {
+          if (tokenResponse.error) {
+            let friendlyMessage = 'Gagal memperoleh izin Google Calendar.';
+            if (tokenResponse.error === 'access_denied') {
+              friendlyMessage =
+                'Akses Ditolak (Error 403): Email akun Google Anda belum terdaftar sebagai "Test User" di Google Cloud Console pada project BOASapp, atau izin dibatalkan.';
+            } else if (tokenResponse.error === 'popup_blocked_by_browser') {
+              friendlyMessage = 'Jendela pop-up login Google diblokir oleh browser Anda. Harap izinkan pop-up peramban.';
+            }
+            const err = new Error(friendlyMessage);
+            (err as any).originalError = tokenResponse;
+            return reject(err);
+          }
+
+          const token = tokenResponse.access_token;
+          cachedAccessToken = token;
+          try {
+            sessionStorage.setItem('gcal_token', token);
+          } catch {}
+
+          // Fetch user profile info
+          try {
+            const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+              headers: { Authorization: `Bearer ${token}` },
+            });
+            const profile = userRes.ok ? await userRes.json() : {};
+            const googleUser: User = {
+              email: profile.email || null,
+              displayName: profile.name || profile.email || 'Akun Google',
+              photoURL: profile.picture || null,
+              uid: profile.sub || `g-${Date.now()}`,
+            } as unknown as User;
+
+            currentGoogleUser = googleUser;
+            try {
+              sessionStorage.setItem('gcal_user', JSON.stringify(googleUser));
+            } catch {}
+
+            notifyAuthListeners(googleUser, token);
+            resolve({ user: googleUser, accessToken: token });
+          } catch {
+            const fallbackUser: User = {
+              email: 'Akun Terhubung',
+              displayName: 'Google Calendar User',
+              photoURL: null,
+              uid: `g-${Date.now()}`,
+            } as unknown as User;
+
+            currentGoogleUser = fallbackUser;
+            notifyAuthListeners(fallbackUser, token);
+            resolve({ user: fallbackUser, accessToken: token });
+          }
+        },
+        error_callback: (err: any) => {
+          reject(new Error(err?.message || 'Jendela login Google ditutup atau diblokir.'));
+        },
+      });
+
+      tokenClient.requestAccessToken({ prompt: 'consent' });
+    } catch (err: any) {
+      reject(err);
+    }
+  });
+};
+
+export const getGoogleCalendarAccessToken = async (): Promise<string | null> => {
+  return cachedAccessToken;
+};
+
+export const getCurrentGoogleCalendarUser = (): User | null => {
+  return currentGoogleUser;
+};
+
+export const signOutGoogleCalendar = async (): Promise<void> => {
+  if (cachedAccessToken && typeof window !== 'undefined' && (window as any).google?.accounts?.oauth2) {
+    try {
+      (window as any).google.accounts.oauth2.revoke(cachedAccessToken, () => {});
+    } catch (e) {
+      console.warn('Google token revoke warning:', e);
+    }
+  }
+  cachedAccessToken = null;
+  currentGoogleUser = null;
+  try {
+    sessionStorage.removeItem('gcal_token');
+    sessionStorage.removeItem('gcal_user');
+  } catch {}
+  notifyAuthListeners(null, null);
+};
+
+export interface CalendarEventPayload {
+  summary: string;
+  description: string;
+  location?: string;
+  start: {
+    dateTime: string;
+    timeZone: string;
+  };
+  end: {
+    dateTime: string;
+    timeZone: string;
+  };
+  attendees?: { email: string }[];
+  reminders?: {
+    useDefault: boolean;
+    overrides?: { method: 'popup' | 'email'; minutes: number }[];
+  };
+}
+
+// Convert date string YYYY-MM-DD and time HH:MM to ISO string in Asia/Jakarta (UTC+7)
+const formatDateTimeWithZone = (dateStr: string, timeStr: string): string => {
+  const [year, month, day] = dateStr.split('-').map(Number);
+  const [hour, minute] = (timeStr || '09:00').split(':').map(Number);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${year}-${pad(month)}-${pad(day)}T${pad(hour || 0)}:${pad(minute || 0)}:00+07:00`;
+};
+
+// Create an event in primary Google Calendar
+export const createGoogleCalendarEvent = async (
+  eventData: CalendarEventPayload
+): Promise<{ success: boolean; eventId?: string; htmlLink?: string; error?: string }> => {
+  const token = await getGoogleCalendarAccessToken();
+  if (!token) {
+    return {
+      success: false,
+      error: 'Belum terhubung ke Google Calendar. Silakan hubungkan akun Google terlebih dahulu.',
+    };
+  }
+
+  try {
+    const response = await fetch(
+      'https://www.googleapis.com/calendar/v3/calendars/primary/events',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(eventData),
+      }
+    );
+
+    if (!response.ok) {
+      const errorJson = await response.json().catch(() => ({}));
+      throw new Error(
+        errorJson.error?.message || `Gagal membuat event (Status: ${response.status})`
+      );
+    }
+
+    const data = await response.json();
+    return {
+      success: true,
+      eventId: data.id,
+      htmlLink: data.htmlLink,
+    };
+  } catch (error: any) {
+    console.error('Error creating Google Calendar event:', error);
+    return {
+      success: false,
+      error: error.message || 'Gagal menyinkronkan event ke Google Calendar.',
+    };
+  }
+};
+
+// Sync BOAS Counseling Session to Google Calendar
+export const syncBoasScheduleToGoogle = async (
+  schedule: PenjadwalanKlien
+): Promise<{ success: boolean; htmlLink?: string; error?: string }> => {
+  const dateStr = schedule.tanggal_jadwal || schedule.tgl_masuk;
+  if (!dateStr) {
+    return { success: false, error: 'Tanggal jadwal tidak valid.' };
+  }
+
+  const [startTime, endTime] = (schedule.jam_sesi || '00:00 - 00:00')
+    .split('-')
+    .map((s) => s.trim());
+
+  const startIso = formatDateTimeWithZone(dateStr, startTime || '00:00');
+  const endIso = formatDateTimeWithZone(dateStr, endTime || '00:00');
+
+  const attendees: { email: string }[] = [];
+  if (schedule.email && schedule.email.includes('@')) {
+    attendees.push({ email: schedule.email.trim() });
+  }
+
+  const payload: CalendarEventPayload = {
+    summary: `[Konseling BOAS] ${schedule.nama} (${schedule.status_triase || 'Triase'})`,
+    description: [
+      `Sesi Konseling Yayasan BOAS Peduli Generasi`,
+      `Klien: ${schedule.nama}`,
+      `Konselor: ${schedule.pj_konselor || 'Belum Ditentukan'}`,
+      `Status Triase: ${schedule.status_triase || '-'}`,
+      `Metode: ${schedule.online_offline || 'Offline'} (${schedule.tempat_konseling || 'Ruang Konseling BOAS'})`,
+      `Status Sesi: ${schedule.status_sesi || 'Menunggu Sesi'}`,
+      schedule.catatan_jadwal ? `Catatan: ${schedule.catatan_jadwal}` : '',
+      `\nSinkronisasi otomatis dari Aplikasi BOAS & RUTH`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    location: schedule.tempat_konseling || (schedule.online_offline === 'Online' ? 'Google Meet / Online' : 'Kantor BOAS'),
+    start: {
+      dateTime: startIso,
+      timeZone: 'Asia/Jakarta',
+    },
+    end: {
+      dateTime: endIso,
+      timeZone: 'Asia/Jakarta',
+    },
+    attendees: attendees.length > 0 ? attendees : undefined,
+    reminders: {
+      useDefault: false,
+      overrides: [
+        { method: 'popup', minutes: 30 },
+        { method: 'popup', minutes: 120 },
+      ],
+    },
+  };
+
+  return createGoogleCalendarEvent(payload);
+};
+
+// Sync RUTH Caregiver Shift to Google Calendar
+export const syncRuthShiftToGoogle = async (
+  shift: JadwalPengasuh
+): Promise<{ success: boolean; htmlLink?: string; error?: string }> => {
+  const dateStr = shift.tanggal;
+  if (!dateStr) {
+    return { success: false, error: 'Tanggal shift tidak valid.' };
+  }
+
+  let startTime = '07:00';
+  let endTime = '15:00';
+  const timeRange = shift.shift_jam_manual || shift.jam_shift || '';
+  if (timeRange.includes('-')) {
+    const parts = timeRange.split('-').map((s) => s.trim());
+    if (parts[0]) startTime = parts[0];
+    if (parts[1]) endTime = parts[1];
+  }
+
+  const startIso = formatDateTimeWithZone(dateStr, startTime);
+  const endIso = formatDateTimeWithZone(dateStr, endTime);
+
+  const caregiverName = shift.nama_pengasuh || shift.pengasuh || 'Pengasuh RUTH';
+  const babyList = [shift.bayi_1, shift.bayi_2, shift.bayi_3].filter(Boolean).join(', ') || '-';
+
+  const payload: CalendarEventPayload = {
+    summary: `[Shift RUTH] ${caregiverName} - ${shift.shift || 'Shift'} (${startTime} - ${endTime})`,
+    description: [
+      `Roster Shift Yayasan Rumah Tumbuh Harapan (RUTH) Bandung`,
+      `Pengasuh: ${caregiverName}`,
+      `Shift: ${shift.shift || '-'} (${startTime} - ${endTime})`,
+      `Bayi Diasuh: ${babyList}`,
+      `Status Kehadiran: ${shift.status || 'Hadir'}`,
+      shift.catatan ? `Catatan: ${shift.catatan}` : '',
+      `\nSinkronisasi otomatis dari Aplikasi BOAS & RUTH (Jadwal Pengasuhan 24 Jam)`,
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    location: 'Yayasan RUTH Bandung',
+    start: {
+      dateTime: startIso,
+      timeZone: 'Asia/Jakarta',
+    },
+    end: {
+      dateTime: endIso,
+      timeZone: 'Asia/Jakarta',
+    },
+    reminders: {
+      useDefault: false,
+      overrides: [
+        { method: 'popup', minutes: 60 },
+      ],
+    },
+  };
+
+  return createGoogleCalendarEvent(payload);
+};
