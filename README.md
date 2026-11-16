@@ -123,3 +123,9 @@ npm run dev
 
 # 3. Buka browser pada alamat
 http://localhost:3000
+```
+Untuk login pertama kali dapat menggunakan akun preset:
+- **KakLael** (Head Admin) / Password: `Lael123`
+- **KakGrace** (Admin BOAS) / Password: `Grace123`
+- **KakConny** (Admin RUTH) / Password: `Conny123`
+- **KakEriska** (Konselor BOAS) / Password: `Eriska123`
