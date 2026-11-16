@@ -255,7 +255,7 @@ export function generateSqlDdlSchema(): string {
   return `-- =============================================================================
 -- POSTGRESQL PRODUCTION DDL & OPTIMIZATION SCRIPT
 -- SISTEM INFORMASI TERPADU BOAS (Kesehatan Mental) & RUTH (Pengasuhan Bayi)
--- Compatible with: PostgreSQL 14+, Layerbase, Supabase, Neon, Cloud SQL, Railway
+-- Compatible with: PostgreSQL 14+ (Amazon RDS, Google Cloud SQL, Azure, self-hosted)
 -- =============================================================================
 
 -- 1. EXTENSIONS

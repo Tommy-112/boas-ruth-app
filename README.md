@@ -1,4 +1,4 @@
-# BOAS & RUTH Shelter & Counseling System
+# BOAS & RUTH Management System
 
 Sistem Manajemen Terpadu untuk Pelayanan Konseling (Yayasan BOAS Peduli Generasi) dan Pengasuhan Bayi (Yayasan RUTH).
 
@@ -6,126 +6,88 @@ Sistem Manajemen Terpadu untuk Pelayanan Konseling (Yayasan BOAS Peduli Generasi
 
 ## Tech Stack
 - **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, Lucide Icons, Motion
-- **Backend**: Node.js + Express (dibundel dengan `esbuild` menjadi standalone CJS)
-- **Keamanan**: scrypt/Argon2 password hashing, token HMAC-SHA256, enkripsi backup AES-256-GCM, audit trail PHI
-- **Database Ready**: PostgreSQL / Layerbase / Supabase / Neon / Cloud SQL
+- **Backend**: Node.js, Express (dibundel dengan `esbuild` menjadi standalone CJS)
+- **Keamanan**: scrypt password hashing, token HMAC-SHA256, enkripsi AES-256-GCM, audit trail PHI
+- **Database**: PostgreSQL (DDL skema otomatis via `src/schema/dbdiagram.ts`)
 
 ---
 
-## Panduan Integrasi: Layerbase & Cloudflare Workers
+## Konfigurasi Lingkungan (Environment Variables)
 
-### 1. Menghubungkan Layerbase (PostgreSQL)
+Salin `.env.example` menjadi `.env` dan sesuaikan nilainya:
 
-[Layerbase](https://layerbase.com) menyediakan PostgreSQL serverless dengan performa tinggi untuk edge & cloud hosting.
-
-#### Langkah A: Dapatkan Connection String Layerbase
-Di dashboard Layerbase:
-1. Buka project database Anda.
-2. Salin **Connection String** (Pooling URL direkomendasikan):
-   ```text
-   postgres://<username>:<password>@<host>.layerbase.com:5432/<dbname>?sslmode=require
-   ```
-
-#### Langkah B: Eksekusi Skema Database (DDL)
-Aplikasi ini sudah dilengkapi generator skema SQL PostgreSQL lengkap dan terindeks di [`src/schema/dbdiagram.ts`](src/schema/dbdiagram.ts):
-1. Buka SQL Editor di console Layerbase.
-2. Salin seluruh isi skema dari fungsi `generateSqlDdlSchema()` di `src/schema/dbdiagram.ts` (atau panggil endpoint `/api/security/database-schema` saat server berjalan).
-3. Jalankan script SQL tersebut. Skema akan otomatis membuat tabel-tabel utama:
-   - `account` (Akun pengguna & otorisasi role)
-   - `penjadwalan_klien` & `formulir_klien` (BOAS Counseling)
-   - `laporan_sesi_konseling` & `folders_klien` (Arsip Rekam Medis Konseling)
-   - `data_pengasuh` & `data_bayi` & `jadwal_pengasuh` (RUTH Shelter Operations)
-   - `audit_log` & `encrypted_backups` (Keamanan & Kepatuhan HIPAA/PHI)
-
-#### Langkah C: Set Environment Variable
-Tambahkan variabel environment pada host Anda (Railway/Render/Workers/Vercel):
 ```env
-DATABASE_URL="postgres://<username>:<password>@<host>.layerbase.com:5432/<dbname>?sslmode=require"
+# Port aplikasi (default: 3000)
+PORT=3000
+
+# Mode lingkungan ('production' atau 'development')
+NODE_ENV=production
+
+# Kunci keamanan otentikasi (wajib diisi minimal 32 karakter pada production)
+JWT_SECRET=your-secure-jwt-secret-at-least-32-characters
+SYSTEM_SALT=your-secure-system-salt-at-least-32-characters
+BACKUP_PASSPHRASE=your-secure-backup-passphrase
+
+# Database PostgreSQL
+DATABASE_URL=postgresql://username:password@localhost:5432/boas_ruth_db
+
+# Frontend API URL (opsional, gunakan jika backend di-host terpisah)
+# VITE_API_URL=
 ```
 
 ---
 
-### 2. Menghubungkan dengan Cloudflare Workers
+## Database Schema (PostgreSQL)
 
-Cloudflare Workers dapat digunakan sebagai **Edge API Gateway** atau backend serverless dengan latensi sub-milidetik secara global.
+Skema database lengkap dapat dilihat dan digenerate dari:
+- File skema: [`src/schema/dbdiagram.ts`](src/schema/dbdiagram.ts) melalui fungsi `generateSqlDdlSchema()`
+- Endpoint API: `GET /api/security/database-schema` (saat server berjalan)
 
-#### Menggunakan Cloudflare Hyperdrive (Koneksi Cepat ke Layerbase)
-Cloudflare Hyperdrive mengoptimalkan koneksi ke database Postgres eksternal seperti Layerbase dengan connection pooling di 300+ edge locations:
-
-1. Buat binding Hyperdrive via Wrangler CLI di terminal:
-   ```bash
-   npx wrangler hyperdrive create boas-layerbase-db --connection-string="postgres://<username>:<password>@<host>.layerbase.com:5432/<dbname>?sslmode=require"
-   ```
-2. Buat file `wrangler.toml` di root project:
-   ```toml
-   name = "boas-ruth-api"
-   main = "server.ts"
-   compatibility_date = "2024-09-23"
-   compatibility_flags = ["nodejs_compat"]
-
-   [[hyperdrive]]
-   binding = "HYPERDRIVE"
-   id = "<ID_DARI_LANGKAH_1>"
-
-   [vars]
-   NODE_ENV = "production"
-   ```
-3. Tambahkan secret environment variables melalui terminal:
-   ```bash
-   npx wrangler secret put JWT_SECRET
-   npx wrangler secret put SYSTEM_SALT
-   ```
-4. Di dalam kode Worker/Server, gunakan `env.HYPERDRIVE.connectionString` untuk query database Layerbase dengan latensi nol.
+Tabel utama meliputi:
+- `account`: Pengguna, peran (Head Admin, Admin BOAS, Admin RUTH, Konselor, Pengasuh), dan status otorisasi
+- `penjadwalan_klien` & `formulir_klien`: Manajemen jadwal dan form intake konseling BOAS
+- `laporan_sesi_konseling` & `folders_klien`: Catatan konseling dan arsip dokumen klien
+- `data_bayi` & `data_pengasuh` & `jadwal_pengasuh`: Operasional shelter pengasuhan RUTH
+- `audit_log` & `encrypted_backups`: Pencatatan log aktivitas dan enkripsi cadangan data
 
 ---
 
-## Opsi Hosting Lainnya
+## Petunjuk Menjalankan Aplikasi
 
-### A. Railway / Render (Full-Stack Monolith — Paling Mudah)
-Aplikasi ini sudah dilengkapi [`Procfile`](Procfile), [`railway.json`](railway.json), dan [`render.yaml`](render.yaml).
-
-1. Hubungkan repository GitHub ini (`boas-ruth-app`) ke Railway atau Render.
-2. Build Command:
-   ```bash
-   npm run build
-   ```
-3. Start Command:
-   ```bash
-   npm start
-   ```
-4. Environment Variables wajib diisi di Dashboard:
-   - `NODE_ENV`: `production`
-   - `JWT_SECRET`: (string acak minimal 32 karakter untuk verifikasi token)
-   - `SYSTEM_SALT`: (string acak minimal 32 karakter untuk salt hashing)
-   - `PORT`: (ditetapkan otomatis oleh host)
-   - `DATABASE_URL`: (connection string Layerbase Anda)
-
-### B. Vercel (Frontend Static SPA)
-Aplikasi sudah memiliki [`vercel.json`](vercel.json) untuk rewrite SPA otomatis.
-1. Import repository `boas-ruth-app` di dashboard Vercel.
-2. Framework Preset: **Vite**
-3. Build Command: `npm run build`
-4. Output Directory: `dist`
-5. Jika backend Express di-host terpisah (misal di Railway/Render), tambahkan env var di Vercel:
-   ```env
-   VITE_API_URL=https://nama-backend-anda.railway.app
-   ```
-
----
-
-## Menjalankan di Komputer Lokal (Local Dev)
+### 1. Instalasi Dependensi
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Jalankan mode development (frontend Vite + backend Express API otomatis reload)
-npm run dev
-
-# 3. Buka browser pada alamat
-http://localhost:3000
 ```
-Untuk login pertama kali dapat menggunakan akun preset:
-- **KakLael** (Head Admin) / Password: `Lael123`
-- **KakGrace** (Admin BOAS) / Password: `Grace123`
-- **KakConny** (Admin RUTH) / Password: `Conny123`
-- **KakEriska** (Konselor BOAS) / Password: `Eriska123`
+
+### 2. Mode Pengembangan (Development)
+Menjalankan frontend Vite dan backend Express API secara bersamaan dengan auto-reload:
+```bash
+npm run dev
+```
+Akses di browser pada: `http://localhost:3000`
+
+### 3. Kompilasi & Build Produksi
+Kompilasi asset frontend Vite dan bundle backend Node.js:
+```bash
+npm run build
+```
+Output build akan tersimpan di direktori `dist/` (frontend SPA + `dist/server.cjs`).
+
+### 4. Menjalankan Server Produksi
+```bash
+npm start
+```
+Server Express akan menyajikan API backend beserta file statis frontend hasil build dari folder `dist/`.
+
+---
+
+## Script yang Tersedia
+
+| Script | Perintah | Deskripsi |
+|---|---|---|
+| `npm run dev` | `tsx server.ts` | Menjalankan server development dengan reload otomatis |
+| `npm run build` | `vite build && esbuild ...` | Membangun frontend dan mem-bundle backend |
+| `npm start` | `node dist/server.cjs` | Menjalankan build produksi |
+| `npm run preview` | `vite preview` | Pratinjau lokal hasil build Vite |
+| `npm run lint` | `tsc --noEmit` | Pemeriksaan tipe TypeScript |
+| `npm run clean` | `rm -rf dist server.js` | Membersihkan folder build |
