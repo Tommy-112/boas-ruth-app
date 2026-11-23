@@ -12,6 +12,15 @@ Sistem Manajemen Terpadu untuk Pelayanan Konseling (Yayasan BOAS Peduli Generasi
 
 ---
 
+## Dokumentasi Proyek
+
+Dokumentasi spesifikasi formal sistem tersedia pada direktori [`docs/`](docs/) dalam format Markdown dan dokumen Microsoft Word (`.docx`):
+- **[Dokumen Kebutuhan Bisnis (BRD)](docs/BRD.md)** ([Unduh Dokumen Word BRD.docx](docs/BRD.docx)): Ringkasan eksekutif, analisis pemangku kepentingan, matriks peran (RBAC), diagram alir sistem (*system flowchart*), alur operasional konseling BOAS & shelter RUTH, kebutuhan fungsional/non-fungsional, dan kriteria penerimaan pengguna (*UAC*).
+- **[Dokumen Spesifikasi Teknis (TSD)](docs/TSD.md)** ([Unduh Dokumen Word TSD.docx](docs/TSD.docx)): Arsitektur full-stack, diagram alir pemrosesan data, spesifikasi diagram relasi entitas (*ERD*), arsitektur kriptografi (scrypt, HMAC-SHA256, AES-256-GCM + PBKDF2), kontrak antarmuka REST API, instruksi pipeline build, variabel lingkungan, dan prosedur *Disaster Recovery*.
+- **[Diagram Alir Sistem (Flowchart Image)](docs/assets/flowchart_sistem.png)**: Diagram visual resolusi tinggi untuk arsitektur alur proses autentikasi, operasional BOAS, dan operasional RUTH.
+
+---
+
 ## Konfigurasi Lingkungan (Environment Variables)
 
 Salin `.env.example` menjadi `.env` dan sesuaikan nilainya:
