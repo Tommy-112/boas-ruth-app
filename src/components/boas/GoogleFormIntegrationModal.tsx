@@ -14,9 +14,22 @@ import {
   ArrowRight,
   ShieldCheck,
   Calendar,
-  UserCheck
+  UserCheck,
+  Sliders,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { FormulirKlien, CalonKonselor } from '../../types';
+import {
+  GFormFieldKey,
+  ParsedGFormRecord,
+  EMPTY_COLUMN_MAPPING,
+  parseRawCsvTable,
+  detectKonselingColumnMapping,
+  buildRecordsFromMapping,
+  mapParsedRecordToFormulirKlien,
+  mapParsedRecordToCalonKonselor,
+} from '../../utils/konselingCsvParser';
 
 interface GoogleFormIntegrationModalProps {
   isOpen: boolean;
@@ -25,28 +38,6 @@ interface GoogleFormIntegrationModalProps {
   onImportToDatabase?: (records: Omit<FormulirKlien, 'id' | 'data_hash' | 'created_at' | 'updated_at'>[]) => Promise<void>;
   onImportCalonToDatabase?: (records: Omit<CalonKonselor, 'id' | 'data_hash' | 'created_at' | 'updated_at'>[]) => Promise<void>;
   onScheduleClient?: (record: any) => void;
-}
-
-interface ParsedGFormRecord {
-  id: string;
-  timestamp: string;
-  nama_lengkap: string;
-  nama_panggilan: string;
-  no_wa: string;
-  email: string;
-  kelamin: 'L' | 'P';
-  usia: number | null;
-  status_perkawinan: string;
-  status_mengandung: string;
-  alamat: string;
-  pekerjaan: string;
-  agama: string;
-  masalah_utama: string;
-  tempat_tgl_lahir?: string;
-  posisi?: string;
-  pengalaman?: string;
-  file_cv_komitmen_bulan?: string;
-  rawRecord: Record<string, string>;
 }
 
 export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProps> = ({
@@ -78,146 +69,42 @@ export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProp
   const [isImporting, setIsImporting] = useState(false);
   const [feedbackMessage, setFeedbackMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
-  // Parse CSV text into records with intelligent header matching
+  const [csvOriginalHeaders, setCsvOriginalHeaders] = useState<string[]>([]);
+  const [csvRawRows, setCsvRawRows] = useState<string[][]>([]);
+  const [columnMapping, setColumnMapping] = useState<Record<GFormFieldKey, number>>(EMPTY_COLUMN_MAPPING);
+  const [showColumnMapper, setShowColumnMapper] = useState(false);
+
+  // Parse CSV/TSV text into records with intelligent scored header matching
   const parseCSV = (csvText: string, sourceName = 'File CSV') => {
     try {
-      // Split into lines considering potential CRLF or LF
-      const lines: string[] = [];
-      let currentLine = '';
-      let insideQuotes = false;
+      const { origHeaders, dataRows } = parseRawCsvTable(csvText);
+      const autoMapping = detectKonselingColumnMapping(origHeaders);
+      const records = buildRecordsFromMapping(origHeaders, dataRows, autoMapping, isCalonMode);
 
-      for (let i = 0; i < csvText.length; i++) {
-        const char = csvText[i];
-        if (char === '"') {
-          insideQuotes = !insideQuotes;
-          currentLine += char;
-        } else if ((char === '\n' || char === '\r') && !insideQuotes) {
-          if (char === '\r' && csvText[i + 1] === '\n') {
-            i++; // Skip \n in CRLF
-          }
-          if (currentLine.trim()) {
-            lines.push(currentLine);
-          }
-          currentLine = '';
-        } else {
-          currentLine += char;
-        }
-      }
-      if (currentLine.trim()) lines.push(currentLine);
-
-      if (lines.length < 2) {
-        throw new Error('File CSV kosong atau tidak memiliki baris data setelah header.');
-      }
-
-      // Parse a CSV line into cells
-      const parseLine = (line: string): string[] => {
-        const cells: string[] = [];
-        let cur = '';
-        let inQ = false;
-        for (let j = 0; j < line.length; j++) {
-          const c = line[j];
-          if (c === '"') {
-            if (inQ && line[j + 1] === '"') {
-              cur += '"';
-              j++;
-            } else {
-              inQ = !inQ;
-            }
-          } else if (c === ',' && !inQ) {
-            cells.push(cur.trim());
-            cur = '';
-          } else {
-            cur += c;
-          }
-        }
-        cells.push(cur.trim());
-        return cells;
-      };
-
-      const headers = parseLine(lines[0]).map((h) => h.toLowerCase().replace(/[\r\n\t]/g, ' ').trim());
-
-      // Header index finder helper
-      const findHeaderIndex = (...keywords: string[]): number => {
-        return headers.findIndex((h) => keywords.some((kw) => h.includes(kw)));
-      };
-
-      const idxTimestamp = findHeaderIndex('timestamp', 'waktu', 'tanggal');
-      const idxNama = findHeaderIndex('nama lengkap', 'nama klien', 'nama');
-      const idxPanggilan = findHeaderIndex('nama panggilan', 'panggilan');
-      const idxWa = findHeaderIndex('whatsapp', 'no wa', 'no. wa', 'telepon', 'no hp', 'handphone', 'kontak');
-      const idxEmail = findHeaderIndex('email', 'surel');
-      const idxKelamin = findHeaderIndex('jenis kelamin', 'gender', 'kelamin');
-      const idxUsia = findHeaderIndex('usia', 'umur', 'tanggal lahir');
-      const idxPerkawinan = findHeaderIndex('perkawinan', 'pernikahan', 'marital');
-      const idxMengandung = findHeaderIndex('mengandung', 'hamil');
-      const idxAlamat = findHeaderIndex('alamat', 'domisili', 'tinggal');
-      const idxPekerjaan = findHeaderIndex('pekerjaan', 'profesi');
-      const idxAgama = findHeaderIndex('agama');
-      const idxMasalah = findHeaderIndex('masalah utama', 'keluhan', 'alasan', 'kendala', 'cerita', 'bantuan');
-      const idxTtl = findHeaderIndex('tempat & tanggal lahir', 'tempat tanggal lahir', 'ttl', 'tanggal lahir');
-      const idxPosisi = findHeaderIndex('posisi', 'spesialisasi', 'keahlian', 'jabatan');
-      const idxPengalaman = findHeaderIndex('pengalaman', 'riwayat');
-      const idxCv = findHeaderIndex('cv', 'komitmen', 'berkas', 'dokumen', 'portofolio');
-
-      const records: ParsedGFormRecord[] = [];
-
-      for (let i = 1; i < lines.length; i++) {
-        const cells = parseLine(lines[i]);
-        if (cells.length === 0 || cells.every((c) => !c)) continue;
-
-        const raw: Record<string, string> = {};
-        headers.forEach((h, hIdx) => {
-          raw[h] = cells[hIdx] || '';
-        });
-
-        const rawNama = idxNama !== -1 ? cells[idxNama] : cells[1] || (isCalonMode ? 'Calon Tanpa Nama' : 'Klien Tanpa Nama');
-        if (!rawNama.trim()) continue;
-
-        const rawKelamin = idxKelamin !== -1 ? cells[idxKelamin].toUpperCase() : '';
-        const kelamin: 'L' | 'P' = rawKelamin.startsWith('L') || rawKelamin.includes('PRIA') || rawKelamin.includes('LAKI') ? 'L' : 'P';
-
-        let parsedAge: number | null = null;
-        if (idxUsia !== -1 && cells[idxUsia]) {
-          const numMatch = cells[idxUsia].match(/\d+/);
-          if (numMatch) parsedAge = parseInt(numMatch[0], 10);
-        }
-
-        const rec: ParsedGFormRecord = {
-          id: `gform-row-${i}-${Date.now()}`,
-          timestamp: idxTimestamp !== -1 && cells[idxTimestamp] ? cells[idxTimestamp] : new Date().toISOString().replace('T', ' ').slice(0, 19),
-          nama_lengkap: rawNama,
-          nama_panggilan: idxPanggilan !== -1 && cells[idxPanggilan] ? cells[idxPanggilan] : rawNama.split(' ')[0],
-          no_wa: idxWa !== -1 ? cells[idxWa] : '',
-          email: idxEmail !== -1 ? cells[idxEmail] : '',
-          kelamin,
-          usia: parsedAge,
-          status_perkawinan: idxPerkawinan !== -1 && cells[idxPerkawinan] ? cells[idxPerkawinan] : 'Belum Menikah',
-          status_mengandung: idxMengandung !== -1 && cells[idxMengandung] ? cells[idxMengandung] : 'Tidak',
-          alamat: idxAlamat !== -1 ? cells[idxAlamat] : '',
-          pekerjaan: idxPekerjaan !== -1 ? cells[idxPekerjaan] : '',
-          agama: idxAgama !== -1 ? cells[idxAgama] : '',
-          masalah_utama: idxMasalah !== -1 && cells[idxMasalah] ? cells[idxMasalah] : 'Pendaftaran melalui Google Form',
-          tempat_tgl_lahir: idxTtl !== -1 ? cells[idxTtl] : '',
-          posisi: idxPosisi !== -1 && cells[idxPosisi] ? cells[idxPosisi] : 'Konselor',
-          pengalaman: idxPengalaman !== -1 && cells[idxPengalaman] ? cells[idxPengalaman] : '-',
-          file_cv_komitmen_bulan: idxCv !== -1 && cells[idxCv] ? cells[idxCv] : 'Terlampir di Google Form',
-          rawRecord: raw,
-        };
-
-        records.push(rec);
-      }
-
+      setCsvOriginalHeaders(origHeaders);
+      setCsvRawRows(dataRows);
+      setColumnMapping(autoMapping);
       setParsedRecords(records);
       setSelectedRecordIds(new Set(records.map((r) => r.id)));
       setFeedbackMessage({
         type: 'success',
-        text: `Berhasil memproses ${records.length} respons pendaftaran dari ${sourceName}! Data tersimpan di memori browser untuk pratinjau lokal.`,
+        text: `Berhasil memproses ${records.length} respons dari ${sourceName} (${origHeaders.length} kolom pertanyaan terdeteksi). Anda dapat memeriksa atau menyesuaikan pemetaan kolom di bawah.`,
       });
     } catch (err: any) {
       setFeedbackMessage({
         type: 'error',
         text: `Gagal membaca file CSV: ${err.message || 'Format tidak valid'}`,
       });
+    }
+  };
+
+  const handleUpdateColumnMapping = (field: GFormFieldKey, colIndex: number) => {
+    const nextMapping = { ...columnMapping, [field]: colIndex };
+    setColumnMapping(nextMapping);
+    if (csvOriginalHeaders.length > 0 && csvRawRows.length > 0) {
+      const nextRecords = buildRecordsFromMapping(csvOriginalHeaders, csvRawRows, nextMapping, isCalonMode);
+      setParsedRecords(nextRecords);
+      setSelectedRecordIds(new Set(nextRecords.map((r) => r.id)));
     }
   };
 
@@ -253,7 +140,24 @@ export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProp
     reader.readAsText(file);
   };
 
-  // Modul 1: Fetch live from published CSV URL
+  // Modul 1: Fetch live from published CSV URL (supports normalizing pubhtml/edit Google Sheets URLs)
+  const normalizeGoogleSheetCsvUrl = (rawUrl: string): string => {
+    const trimmed = rawUrl.trim();
+    if (/docs\.google\.com\/spreadsheets/i.test(trimmed)) {
+      if (/\/pubhtml/i.test(trimmed)) {
+        return trimmed.replace(/\/pubhtml(\?.*)?$/i, (_, qs) => {
+          if (!qs) return '/pub?output=csv';
+          return qs.includes('output=') ? `/pub${qs.replace(/output=[^&]+/i, 'output=csv')}` : `/pub${qs}&output=csv`;
+        });
+      }
+      const editMatch = trimmed.match(/^(https:\/\/docs\.google\.com\/spreadsheets\/d\/[^/]+)\/edit/i);
+      if (editMatch) {
+        return `${editMatch[1]}/export?format=csv`;
+      }
+    }
+    return trimmed;
+  };
+
   const handleFetchLiveUrl = async () => {
     const trimmed = liveUrl.trim();
     if (!trimmed) {
@@ -265,8 +169,12 @@ export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProp
     setFeedbackMessage(null);
 
     try {
-      localStorage.setItem(storageUrlKey, trimmed);
-      const res = await fetch(trimmed);
+      const fetchTarget = normalizeGoogleSheetCsvUrl(trimmed);
+      localStorage.setItem(storageUrlKey, fetchTarget);
+      if (fetchTarget !== trimmed) {
+        setLiveUrl(fetchTarget);
+      }
+      const res = await fetch(fetchTarget);
       if (!res.ok) {
         throw new Error(`Server Google merespon dengan status ${res.status}. Pastikan sheet sudah di-'Publish to web' sebagai CSV.`);
       }
@@ -312,52 +220,10 @@ export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProp
     setIsImporting(true);
     try {
       if (isCalonMode && onImportCalonToDatabase) {
-        const toImport: Omit<CalonKonselor, 'id' | 'data_hash' | 'created_at' | 'updated_at'>[] = selected.map((s) => ({
-          nama: s.nama_lengkap,
-          kelamin: s.kelamin,
-          tempat_tgl_lahir: s.tempat_tgl_lahir || '-',
-          no_wa: s.no_wa || '-',
-          email: s.email || '-',
-          alamat: s.alamat || '-',
-          posisi: s.posisi || 'Konselor',
-          pengalaman: s.pengalaman || '-',
-          file_cv_komitmen_bulan: s.file_cv_komitmen_bulan || 'Terlampir di Google Form',
-          status_seleksi: 'Screening Dokumen',
-        }));
+        const toImport = selected.map(mapParsedRecordToCalonKonselor);
         await onImportCalonToDatabase(toImport);
       } else if (onImportToDatabase) {
-        const toImport: Omit<FormulirKlien, 'id' | 'data_hash' | 'created_at' | 'updated_at'>[] = selected.map((s) => ({
-          timestamp: s.timestamp,
-          client_category: (s.status_mengandung && s.status_mengandung.toLowerCase() !== 'tidak' ? 'client_ruth' : 'client_external'),
-          informed_consent: true,
-          source: 'GForm_Sync' as const,
-          nama_lengkap: s.nama_lengkap,
-          nama_panggilan: s.nama_panggilan,
-          kelamin: s.kelamin,
-          usia: s.usia !== null ? Number(s.usia) : 25,
-          no_wa: s.no_wa || '',
-          email: s.email || '',
-          alamat: s.alamat || '',
-          status_perkawinan: 'Belum Menikah',
-          status_mengandung: 'Tidak',
-          pekerjaan: s.pekerjaan || '',
-          agama: s.agama || '',
-          masalah_utama: s.masalah_utama,
-          tempat_tanggal_lahir: '',
-          suku_bangsa: '',
-          anak_keberapa: '1',
-          status_orang_tua: 'Lengkap Bersama',
-          tinggal_dengan_siapa: 'Orang Tua',
-          pendidikan_terakhir: 'S1',
-          nama_instansi: '',
-          semester_kelas: '',
-          permintaan_atas_siapa: 'Sendiri',
-          terakhir_ke_psikolog_psikiater: 'Belum Pernah',
-          history_psikolog_psikiater_lama: '',
-          riwayat_obat: '',
-          tanda_masalah: '',
-          file_bukti_pembayaran: '',
-        }));
+        const toImport = selected.map(mapParsedRecordToFormulirKlien);
         await onImportToDatabase(toImport);
       }
       setFeedbackMessage({
@@ -535,6 +401,79 @@ export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProp
               {/* Parsed Results Explorer */}
               {parsedRecords.length > 0 && (
                 <div className="space-y-4 pt-2">
+                  {/* Collapsible Column Mapping Editor */}
+                  {csvOriginalHeaders.length > 0 && (
+                    <div className="bg-purple-50/50 border border-purple-200 rounded-2xl overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setShowColumnMapper(!showColumnMapper)}
+                        className="w-full px-4 py-3 flex items-center justify-between text-xs font-bold text-[#3E0F8D] hover:bg-purple-100/50 transition-colors cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2">
+                          <Sliders className="w-4 h-4" />
+                          <span>Sesuaikan Pemetaan Kolom Pertanyaan Google Form ({csvOriginalHeaders.length} Kolom)</span>
+                        </span>
+                        {showColumnMapper ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+                      </button>
+
+                      {showColumnMapper && (
+                        <div className="p-4 pt-1 border-t border-purple-200/70 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                          {(
+                            (isCalonMode
+                              ? [
+                                  { key: 'nama_lengkap', label: 'Nama Lengkap' },
+                                  { key: 'no_wa', label: 'No. WhatsApp / HP' },
+                                  { key: 'email', label: 'Email' },
+                                  { key: 'kelamin', label: 'Jenis Kelamin' },
+                                  { key: 'tempat_tgl_lahir', label: 'Tempat & Tgl Lahir' },
+                                  { key: 'alamat', label: 'Alamat Domisili' },
+                                  { key: 'posisi', label: 'Posisi / Spesialisasi' },
+                                  { key: 'pengalaman', label: 'Pengalaman' },
+                                  { key: 'file_cv_komitmen_bulan', label: 'CV / Komitmen' },
+                                ]
+                                : [
+                                  { key: 'nama_lengkap', label: 'Nama Lengkap' },
+                                  { key: 'nama_panggilan', label: 'Nama Panggilan' },
+                                  { key: 'no_wa', label: 'No. WhatsApp / HP' },
+                                  { key: 'email', label: 'Email' },
+                                  { key: 'kelamin', label: 'Jenis Kelamin' },
+                                  { key: 'usia', label: 'Usia / Umur' },
+                                  { key: 'tempat_lahir', label: 'Tempat Lahir' },
+                                  { key: 'tanggal_lahir', label: 'Tanggal Lahir' },
+                                  { key: 'tempat_tgl_lahir', label: 'Tempat & Tgl Lahir (Gabung)' },
+                                  { key: 'status_perkawinan', label: 'Status Perkawinan' },
+                                  { key: 'status_mengandung', label: 'Status Mengandung' },
+                                  { key: 'pekerjaan', label: 'Pekerjaan' },
+                                  { key: 'nama_instansi', label: 'Nama Instansi / Sekolah / Kampus' },
+                                  { key: 'semester_kelas', label: 'Semester / Kelas' },
+                                  { key: 'agama', label: 'Agama' },
+                                  { key: 'suku_bangsa', label: 'Suku Bangsa' },
+                                  { key: 'alamat', label: 'Alamat Domisili' },
+                                  { key: 'masalah_utama', label: 'Keluhan / Masalah Utama' },
+                                  { key: 'tanda_masalah', label: 'Tanda / Gejala Masalah' },
+                                ]) as { key: GFormFieldKey; label: string }[]
+                          ).map((item) => (
+                            <div key={item.key} className="space-y-1">
+                              <label className="font-bold text-gray-700 block text-[11px]">{item.label}</label>
+                              <select
+                                value={columnMapping[item.key]}
+                                onChange={(e) => handleUpdateColumnMapping(item.key, Number(e.target.value))}
+                                className="w-full px-2.5 py-1.5 bg-white border border-gray-300 rounded-lg text-[11px] focus:ring-2 focus:ring-[#3E0F8D] focus:outline-none"
+                              >
+                                <option value={-1}>— Tidak Dipetakan —</option>
+                                {csvOriginalHeaders.map((hdr, idx) => (
+                                  <option key={idx} value={idx}>
+                                    #{idx + 1}: {hdr.length > 52 ? hdr.slice(0, 52) + '...' : hdr}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
                   <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 bg-gray-50 p-4 rounded-2xl border border-gray-200">
                     <div className="flex items-center gap-3">
                       <input
@@ -758,11 +697,42 @@ export const GoogleFormIntegrationModal: React.FC<GoogleFormIntegrationModalProp
                       <span className="text-gray-900 font-medium">{selectedDetailRecord.status_perkawinan || '-'}</span>
                     </div>
                   </div>
+                  <div className="grid grid-cols-3 gap-3">
+                    <div className="p-3 bg-gray-50 rounded-xl">
+                      <span className="text-gray-500 font-semibold block text-xs">Nama Instansi</span>
+                      <span className="text-gray-900 font-medium">{selectedDetailRecord.nama_instansi || '-'}</span>
+                    </div>
+                    <div className="p-3 bg-gray-50 rounded-xl">
+                      <span className="text-gray-500 font-semibold block text-xs">Semester / Kelas</span>
+                      <span className="text-gray-900 font-medium">{selectedDetailRecord.semester_kelas || '-'}</span>
+                    </div>
+                    <div className="p-3 bg-gray-50 rounded-xl">
+                      <span className="text-gray-500 font-semibold block text-xs">Suku Bangsa</span>
+                      <span className="text-gray-900 font-medium">{selectedDetailRecord.suku_bangsa || '-'}</span>
+                    </div>
+                  </div>
                   <div className="p-3 bg-gray-50 rounded-xl">
                     <span className="text-gray-500 font-semibold block text-xs">Keluhan / Masalah Utama</span>
                     <p className="text-gray-900 mt-1 leading-relaxed">{selectedDetailRecord.masalah_utama}</p>
                   </div>
                 </>
+              )}
+
+              {/* Full Original Questions & Answers from CSV / Google Sheet */}
+              {selectedDetailRecord.rawRecord && Object.keys(selectedDetailRecord.rawRecord).length > 0 && (
+                <div className="pt-2 border-t border-gray-200 space-y-2">
+                  <span className="text-xs font-extrabold text-[#3E0F8D] uppercase tracking-wider block">
+                    Seluruh Pertanyaan &amp; Jawaban Asli Google Form
+                  </span>
+                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                    {Object.entries(selectedDetailRecord.rawRecord).map(([question, answer], idx) => (
+                      <div key={idx} className="p-2.5 bg-gray-50 rounded-xl border border-gray-200 text-xs">
+                        <span className="font-semibold text-gray-600 block mb-0.5">{question}</span>
+                        <span className="text-gray-900 whitespace-pre-wrap">{answer || '-'}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
 

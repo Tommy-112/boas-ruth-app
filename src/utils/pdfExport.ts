@@ -1,30 +1,35 @@
 import jsPDF from 'jspdf';
-import { LaporanSesiKonseling, FolderKlien, PenjadwalanKlien } from '../types';
+import { AppMode, LaporanSesiKonseling, FolderKlien, PenjadwalanKlien } from '../types';
 import { formatDate } from './formatters';
+import { drawOfficialLetterhead, loadHeaderImage } from './pdfHeader';
 
 export interface LogbookPdfExportOptions {
   folder: FolderKlien;
   logs: LaporanSesiKonseling[];
   client?: PenjadwalanKlien;
+  module?: AppMode;
 }
 
-async function loadLogoImage(src: string): Promise<HTMLImageElement | null> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'Anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = src;
-  });
+export function getClientInitials(name?: string): string {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return '-';
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length === 0) return '-';
+  if (words.length === 1 && /^[A-Z]{2,4}$/.test(words[0])) {
+    return words[0];
+  }
+  return words.map((w) => w.charAt(0).toUpperCase()).join('');
 }
 
-{/* Pembuatan PDF untuk logbook */}
 export async function exportLogbookToPdf({
   folder,
   logs,
   client,
+  module = 'BOAS',
 }: LogbookPdfExportOptions): Promise<void> {
-  const boasImgElement = await loadLogoImage('/assets/boas-logo.jpeg');
+  const headerImg = await loadHeaderImage(module);
+  const clientInitials = getClientInitials(client?.nama_lengkap || client?.nama || folder.nama_klien);
+  const homeAddress = (client?.alamat || '').trim() || '-';
 
   const doc = new jsPDF({
     orientation: 'portrait',
@@ -43,7 +48,7 @@ export async function exportLogbookToPdf({
     return new Date(a.tanggal).getTime() - new Date(b.tanggal).getTime();
   });
 
-  let currentY = margin;
+  let currentY = 10;
 
   const checkPageBreak = (neededHeight: number) => {
     if (currentY + neededHeight > pageHeight - margin - 15) {
@@ -60,7 +65,7 @@ export async function exportLogbookToPdf({
     doc.text('BOAS PEDULI GENERASI • REKAM MEDIS & LOGBOOK KONSELING', margin, currentY);
     doc.setFont('helvetica', 'normal');
     doc.setTextColor(120, 120, 120);
-    doc.text(`Folder: ${folder.nama_folder} | Klien: ${folder.nama_klien}`, pageWidth - margin, currentY, { align: 'right' });
+    doc.text(`Folder: Berkas Konseling ${clientInitials} | Klien: ${clientInitials}`, pageWidth - margin, currentY, { align: 'right' });
     currentY += 4;
     doc.setDrawColor(220, 220, 220);
     doc.setLineWidth(0.3);
@@ -69,44 +74,15 @@ export async function exportLogbookToPdf({
   };
 
   // ==========================================
-  // KOP SURAT
+  // KOP SURAT RESMI YAYASAN
   // ==========================================
-  // Header Background Accent
-  doc.setFillColor(62, 15, 141); // #3E0F8D
-  doc.rect(margin, currentY, contentWidth, 24, 'F');
-
-  // Emblem box on left
-  doc.setFillColor(255, 255, 255);
-  doc.roundedRect(margin + 3, currentY + 3, 18, 18, 2, 2, 'F');
-  
-  if (boasImgElement) {
-    try {
-      doc.addImage(boasImgElement, 'JPEG', margin + 3.5, currentY + 3.5, 17, 17);
-    } catch {
-      doc.setDrawColor(195, 154, 38);
-      doc.setLineWidth(0.8);
-      doc.circle(margin + 12, currentY + 12, 6);
-      doc.line(margin + 12, currentY + 7, margin + 12, currentY + 17);
-    }
-  } else {
-    doc.setDrawColor(195, 154, 38);
-    doc.setLineWidth(0.8);
-    doc.circle(margin + 12, currentY + 12, 6);
-    doc.line(margin + 12, currentY + 7, margin + 12, currentY + 17);
-  }
-
-  // Institution title
-  doc.setTextColor(228, 218, 114); // #E4DA72
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('YAYASAN BOAS PEDULI GENERASI', margin + 25, currentY + 9);
-
-  doc.setTextColor(255, 255, 255);
-  doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8.5);
-  doc.text('Konseling BOAS Peduli Generasi', margin + 25, currentY + 14);
-  
-  currentY += 30;
+  currentY = drawOfficialLetterhead(doc, headerImg, {
+    module,
+    margin,
+    contentWidth,
+    startY: currentY,
+    maxHeight: 54,
+  });
 
   // Document Title Banner
   doc.setFillColor(248, 245, 255);
@@ -117,17 +93,32 @@ export async function exportLogbookToPdf({
   doc.setTextColor(62, 15, 141);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
-  doc.text('Laporan Sesi Konseling', margin + contentWidth / 2, currentY + 6, { align: 'center' });
+  doc.text('Laporan Konseling', margin + contentWidth / 2, currentY + 6, { align: 'center' });
 
   currentY += 18;
 
   // ==========================================
   // CLIENT DOSSIER & SUMMARY BOX (STRUCTURED TABULAR GRID)
   // ==========================================
-  const dossierBoxHeight = 32;
   const headerRowHeight = 8;
   const bodyRowHeight = 8;
   const colMidX = margin + contentWidth / 2;
+
+  // Column Alignment Coordinates (Guaranteed strict vertical alignment)
+  const leftLabelX = margin + 4;
+  const leftColonX = margin + 42;
+  const leftValX = margin + 44;
+
+  const rightLabelX = colMidX + 4;
+  const rightColonX = colMidX + 37;
+  const rightValX = colMidX + 39;
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  const addressMaxWidth = margin + contentWidth - leftValX - 4;
+  const addressLines = doc.splitTextToSize(homeAddress, addressMaxWidth);
+  const row4Height = Math.max(8, addressLines.length * 3.8 + 4.2);
+  const dossierBoxHeight = headerRowHeight + bodyRowHeight * 3 + row4Height;
 
   // Main Card Container with subtle border & background
   doc.setFillColor(255, 255, 255);
@@ -135,7 +126,7 @@ export async function exportLogbookToPdf({
   doc.setLineWidth(0.4);
   doc.roundedRect(margin, currentY, contentWidth, dossierBoxHeight, 2, 2, 'FD');
 
-  // Top Header Banner for Folder Name & Document ID
+  // Top Header Banner for Client Initials & Document ID
   doc.setFillColor(246, 243, 252);
   doc.roundedRect(margin, currentY, contentWidth, headerRowHeight, 2, 2, 'F');
   doc.rect(margin, currentY + headerRowHeight - 2, contentWidth, 2, 'F');
@@ -145,16 +136,15 @@ export async function exportLogbookToPdf({
   doc.setLineWidth(0.3);
   doc.line(margin, currentY + headerRowHeight, margin + contentWidth, currentY + headerRowHeight);
 
-  // Header Left: Nama Berkas Folder
+  // Header Left: Client Initials
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(62, 15, 141);
-  doc.text('NAMA KLIEN:', margin + 4, currentY + 5.2);
+  doc.text('INISIAL KLIEN:', margin + 4, currentY + 5.2);
 
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(30, 30, 30);
-  const folderText = folder.nama_folder || `${folder.nama_klien}`;
-  doc.text(folderText, margin + 42, currentY + 5.2, { maxWidth: contentWidth / 2 + 5 });
+  doc.text(`Berkas Konseling ${clientInitials}`, margin + 42, currentY + 5.2, { maxWidth: contentWidth / 2 + 5 });
 
   // Header Right: ID Berkas
   doc.setFont('helvetica', 'bold');
@@ -167,36 +157,28 @@ export async function exportLogbookToPdf({
   const berkasId = `BOAS-BK-${folder.id.substring(0, 8).toUpperCase()}`;
   doc.text(berkasId, colMidX + 24, currentY + 5.2);
 
-  // Subtle Vertical Grid Divider between Left and Right columns
+  // Subtle Vertical Grid Divider between Left and Right columns (Rows 1-3)
   doc.setDrawColor(230, 233, 239);
   doc.setLineWidth(0.3);
-  doc.line(colMidX, currentY + headerRowHeight, colMidX, currentY + dossierBoxHeight);
+  doc.line(colMidX, currentY + headerRowHeight, colMidX, currentY + headerRowHeight + bodyRowHeight * 3);
 
   // Subtle Horizontal Grid Dividers between Body Rows
   doc.line(margin, currentY + headerRowHeight + bodyRowHeight, margin + contentWidth, currentY + headerRowHeight + bodyRowHeight);
   doc.line(margin, currentY + headerRowHeight + bodyRowHeight * 2, margin + contentWidth, currentY + headerRowHeight + bodyRowHeight * 2);
-
-  // Column Alignment Coordinates (Guaranteed strict vertical alignment)
-  const leftLabelX = margin + 4;
-  const leftColonX = margin + 42;
-  const leftValX = margin + 44;
-
-  const rightLabelX = colMidX + 4;
-  const rightColonX = colMidX + 37;
-  const rightValX = colMidX + 39;
+  doc.line(margin, currentY + headerRowHeight + bodyRowHeight * 3, margin + contentWidth, currentY + headerRowHeight + bodyRowHeight * 3);
 
   // ROW 1
   const r1Y = currentY + headerRowHeight + 5.2;
 
-  // R1 - Left: Nama Klien
+  // R1 - Left: Inisial Klien
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(8);
   doc.setTextColor(70, 70, 70);
-  doc.text('Nama Klien', leftLabelX, r1Y);
+  doc.text('Inisial Klien', leftLabelX, r1Y);
   doc.text(':', leftColonX, r1Y);
   doc.setFont('helvetica', 'bold');
   doc.setTextColor(20, 20, 20);
-  doc.text(folder.nama_klien, leftValX, r1Y, { maxWidth: colMidX - leftValX - 2 });
+  doc.text(clientInitials, leftValX, r1Y, { maxWidth: colMidX - leftValX - 2 });
 
   // R1 - Right: Total Sesi Terlaksana
   doc.setFont('helvetica', 'bold');
@@ -249,6 +231,16 @@ export async function exportLogbookToPdf({
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(30, 30, 30);
   doc.text(new Date().toLocaleDateString('id-ID', { dateStyle: 'long' }), rightValX, r3Y);
+
+  // ROW 4 (Full Width): Alamat Rumah
+  const r4Y = currentY + headerRowHeight + bodyRowHeight * 3 + 5.2;
+  doc.setFont('helvetica', 'bold');
+  doc.setTextColor(70, 70, 70);
+  doc.text('Alamat Rumah', leftLabelX, r4Y);
+  doc.text(':', leftColonX, r4Y);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(30, 30, 30);
+  doc.text(addressLines, leftValX, r4Y);
 
   currentY += dossierBoxHeight + 8;
 
@@ -426,7 +418,7 @@ export async function exportLogbookToPdf({
     doc.setFontSize(7.5);
     doc.setTextColor(150, 150, 150);
     doc.text(
-      `Halaman ${i} dari ${pageCount} • Berkas Konseling: ${folder.nama_klien}`,
+      `Halaman ${i} dari ${pageCount} • Berkas Konseling: ${clientInitials}`,
       pageWidth / 2,
       pageHeight - 6,
       { align: 'center' }
@@ -434,7 +426,7 @@ export async function exportLogbookToPdf({
   }
 
   // Trigger download
-  const sanitizedClientName = folder.nama_klien.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const filename = `Catatan_Konseling_${sanitizedClientName}_${new Date().toISOString().split('T')[0]}.pdf`;
+  const sanitizedClientInitials = clientInitials.replace(/[^a-zA-Z0-9_-]/g, '_') || 'Klien';
+  const filename = `Catatan_Konseling_${sanitizedClientInitials}_${new Date().toISOString().split('T')[0]}.pdf`;
   doc.save(filename);
 }

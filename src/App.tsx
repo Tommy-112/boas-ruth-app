@@ -2,6 +2,8 @@ import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
 import { Navbar } from './components/Navbar';
 import { HamburgerMenuDrawer } from './components/HamburgerMenuDrawer';
 import { KonselorAccountInfoModal } from './components/boas/KonselorAccountInfoModal';
+import { setAuthToken, getAuthToken, clearAuthToken } from './utils/authFetch';
+import { setActiveSearchContext } from './utils/searchHistory';
 
 const PenjadwalanKlienView = lazy(() => import('./components/boas/PenjadwalanKlienView').then((m) => ({ default: m.PenjadwalanKlienView })));
 const DaftarKonselorView = lazy(() => import('./components/boas/DaftarKonselorView').then((m) => ({ default: m.DaftarKonselorView })));
@@ -93,6 +95,7 @@ export default function App() {
   const [forgotNotesInput, setForgotNotesInput] = useState('');
   const [isSubmittingForgot, setIsSubmittingForgot] = useState(false);
   const [forgotSuccessMessage, setForgotPasswordSuccessMessage] = useState<string | null>(null);
+  const [forgotRecipients, setForgotRecipients] = useState<string[]>([]);
 
   // Counselor Account Info Modal State (Accessible directly via Navbar/Drawer profile)
   const [isNavbarAccountModalOpen, setIsNavbarAccountModalOpen] = useState(false);
@@ -209,24 +212,30 @@ export default function App() {
       if (!ruthValidTabs.includes(activeTab)) {
         setActiveTab('data-bayi');
       }
-    } else if (currentUser.role !== 'admin' && !currentUser.permissions?.can_view_audit_trail && activeTab === 'audit-logs') {
+    } else if (currentUser.role !== 'admin' && activeTab === 'audit-logs') {
       setActiveTab('dashboard');
     }
   }, [currentUser, activeTab]);
 
+  useEffect(() => {
+    setActiveSearchContext({
+      userKey: currentUser?.id || currentUser?.username || 'guest',
+      module: appMode,
+      tab: activeTab,
+    });
+  }, [currentUser?.id, currentUser?.username, appMode, activeTab]);
+
   const authFetch = useCallback((url: string, init?: RequestInit) => {
-    const token = localStorage.getItem('boas_auth_token');
+    const token = getAuthToken();
     const existingHeaders = (init?.headers || {}) as Record<string, string>;
     const headers: Record<string, string> = {
       ...existingHeaders,
-      'x-user-role': currentUser.role,
-      'x-user-id': currentUser.id,
     };
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
     return fetch(url, { ...init, headers });
-  }, [currentUser.role, currentUser.id]);
+  }, []);
 
   // Fetch all initial data from backend API based on user role permissions
   const loadData = useCallback(async () => {
@@ -257,7 +266,7 @@ export default function App() {
 
       const canLoadBoas = currentUser.role !== 'counselor_ruth';
       const canLoadRuth = currentUser.role !== 'counselor_boas' && !isBoasCounselorUser(currentUser);
-      const canLoadAudit = currentUser.role === 'admin' || Boolean(currentUser.permissions?.can_view_audit_trail);
+      const canLoadAudit = currentUser.role === 'admin';
 
       const [
         usersRes,
@@ -318,7 +327,7 @@ export default function App() {
     } finally {
       setIsLoading(false);
     }
-  }, [authFetch, currentUser.role, currentUser.account_type, currentUser.username, currentUser.permissions?.can_view_audit_trail]);
+  }, [authFetch, currentUser.role, currentUser.account_type, currentUser.username]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -344,7 +353,7 @@ export default function App() {
 
       if (res.ok && data.success && data.user) {
         if (data.token) {
-          localStorage.setItem('boas_auth_token', data.token);
+          setAuthToken(data.token);
         }
         const loggedInUser: UserAccount = {
           ...data.user,
@@ -371,7 +380,7 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('boas_auth_token');
+    clearAuthToken();
     setIsAuthenticated(false);
     setCurrentUser(emptyUser);
     setAvailableUsers([]);
@@ -412,15 +421,10 @@ export default function App() {
       if (!res.ok || !data.success) {
         throw new Error(data.error || 'Gagal mengirim permintaan reset password.');
       }
+      setForgotRecipients(Array.isArray(data.recipients) ? data.recipients : []);
       setForgotPasswordSuccessMessage(
-        data.message || 'Permintaan reset password telah berhasil dikirim ke Admin BOAS (Kak Grace, Kak Lael) dan Admin RUTH (Kak Conny, Kak Lael).'
+        data.message || 'Permintaan reset password telah berhasil dikirim ke Administrator terkait.'
       );
-      // reload requests so notifications update
-      const reqRes = await authFetch('/api/auth/password-reset-requests');
-      if (reqRes.ok) {
-        const reqData = await reqRes.json();
-        if (reqData.requests) setPasswordResetRequests(reqData.requests);
-      }
     } catch (err: any) {
       showToast(err.message || 'Terjadi kesalahan sistem.', 'error');
     } finally {
@@ -455,7 +459,7 @@ export default function App() {
     if (isBoasCounselorUser(currentUser)) {
       const counselorAllowedTabs: ActiveTab[] = ['dashboard', 'laporan-sesi-konseling'];
       if (!counselorAllowedTabs.includes(tab)) {
-        showToast('Akses Ditolak: Konselor BOAS hanya memiliki akses ke Dashboard Kalender & Laporan Sesi Konseling', 'error');
+        showToast('Akses Ditolak: Konselor BOAS hanya memiliki akses ke Dashboard Kalender & Laporan Konseling', 'error');
         return;
       }
       setActiveTab(tab);
@@ -494,10 +498,15 @@ export default function App() {
       showToast('Akses Ditolak: Hanya Administrator yang dapat mengakses Sistem Keamanan', 'error');
       return;
     }
-    const canViewAuditTrail = isSuperAdmin || Boolean(currentUser.permissions?.can_view_audit_trail);
-    if (tab === 'audit-logs' && !canViewAuditTrail) {
-      showToast('Akses Ditolak: Anda belum diberikan izin untuk melihat Audit Trail. Hubungi Head Admin.', 'error');
+    if (tab === 'audit-logs' && !isSuperAdmin) {
+      showToast('Akses Ditolak: Audit Trail hanya dapat diakses oleh Head Admin.', 'error');
       return;
+    }
+
+    if (boasTabs.includes(tab) && appMode !== 'BOAS') {
+      setAppMode('BOAS');
+    } else if (ruthTabs.includes(tab) && appMode !== 'RUTH') {
+      setAppMode('RUTH');
     }
 
     setActiveTab(tab);
@@ -571,8 +580,12 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         setCalonKonselor((prev) => [data.data, ...prev]);
+        if (data.konselor) {
+          setDaftarKonselor((prev) => [data.konselor, ...prev.filter((k) => k.id !== data.konselor.id)]);
+        }
         showToast('Data Calon Konselor disimpan ke Database BOAS');
         loadData();
+        return { calon: data.data, konselor: data.konselor };
       }
     } catch (err) {
       showToast('Gagal input calon konselor', 'error');
@@ -589,12 +602,19 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         setCalonKonselor((prev) => prev.map((c) => (c.id === id ? data.data : c)));
+        if (data.konselor) {
+          setDaftarKonselor((prev) => {
+            const exists = prev.some((k) => k.id === data.konselor.id);
+            return exists ? prev.map((k) => (k.id === data.konselor.id ? data.konselor : k)) : [data.konselor, ...prev];
+          });
+        }
         if (updates.status_seleksi === 'Lolos Seleksi') {
           showToast('Calon Konselor lolos seleksi & otomatis ditambahkan ke Daftar Konselor!');
         } else {
           showToast('Data Calon Konselor berhasil diperbarui');
         }
         loadData();
+        return { calon: data.data, konselor: data.konselor };
       }
     } catch (err) {
       showToast('Gagal update calon konselor', 'error');
@@ -682,6 +702,30 @@ export default function App() {
     }
   };
 
+  const handleCreateLinkedAccount = async (payload: any) => {
+    const res = await authFetch('/api/auth/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, actor: currentUser }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      showToast(data.error || 'Gagal membuat akun terhubung', 'error');
+      throw new Error(data.error || 'Gagal membuat akun terhubung');
+    }
+    if (data.user) {
+      setAvailableUsers((prev) => [...prev.filter((u) => u.id !== data.user.id), data.user]);
+    }
+    if (data.counselor) {
+      setDaftarKonselor((prev) => {
+        const exists = prev.some((k) => k.id === data.counselor.id);
+        return exists ? prev.map((k) => (k.id === data.counselor.id ? data.counselor : k)) : [data.counselor, ...prev];
+      });
+    }
+    showToast(data.message || 'Akun berhasil dibuat & dihubungkan ke Daftar Konselor');
+    await loadData();
+  };
+
   // Folder Klien
   const handleAddFolder = async (folder: any) => {
     try {
@@ -698,6 +742,26 @@ export default function App() {
       }
     } catch (err) {
       showToast('Gagal membuat folder klien', 'error');
+    }
+  };
+
+  const handleEditFolder = async (folderId: string, updates: any) => {
+    try {
+      const res = await authFetch(`/api/boas/folders-klien/${folderId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ updates, actor: currentUser }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data?.error || 'Gagal memperbarui pengaturan folder klien', 'error');
+        return;
+      }
+      setFoldersKlien((prev) => prev.map((f) => (f.id === folderId ? data.data : f)));
+      showToast('Pengaturan akses folder berhasil diperbarui');
+      loadData();
+    } catch (err) {
+      showToast('Gagal memperbarui pengaturan folder klien', 'error');
     }
   };
 
@@ -719,7 +783,7 @@ export default function App() {
     }
   };
 
-  // Laporan Sesi Konseling
+  // Laporan Konseling
   const handleAddLaporanSesi = async (item: any) => {
     try {
       const res = await authFetch('/api/boas/laporan-sesi-konseling', {
@@ -730,7 +794,7 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         setLaporanSesiKonseling((prev) => [data.data, ...prev]);
-        showToast('Laporan Sesi Konseling berhasil disimpan ke folder klien');
+        showToast('Laporan Konseling berhasil disimpan ke folder klien');
         loadData();
       }
     } catch (err) {
@@ -1087,7 +1151,7 @@ export default function App() {
         showToast('Data arsip telah dihapus secara permanen.');
         await loadData();
       } else {
-        throw new Error(data.message || 'Gagal menghapus permanen');
+        throw new Error(data.error || data.message || 'Gagal menghapus permanen');
       }
     } catch (err: any) {
       showToast(err.message || 'Gagal menghapus item secara permanen', 'error');
@@ -1095,12 +1159,92 @@ export default function App() {
     }
   };
 
+  const handleBulkRestoreBoas = async (ids: string[]) => {
+    const res = await authFetch('/api/boas/arsip/bulk-restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      const msg = data.error || data.message || 'Gagal memulihkan data terpilih';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    showToast(`${data.restoredCount ?? ids.length} data berhasil dipulihkan dari Arsip BOAS!`);
+    await loadData();
+  };
+
+  const handleBulkPermanentDeleteBoas = async (ids: string[]) => {
+    const res = await authFetch('/api/boas/arsip/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      const msg = data.error || data.message || 'Gagal menghapus permanen data terpilih';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    showToast(`${data.deletedCount ?? ids.length} data arsip BOAS telah dihapus permanen.`);
+    await loadData();
+  };
+
+  const handleBulkRestoreRuth = async (ids: string[]) => {
+    const res = await authFetch('/api/ruth/arsip/bulk-restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      const msg = data.error || data.message || 'Gagal memulihkan data terpilih';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    showToast(`${data.restoredCount ?? ids.length} data berhasil dipulihkan dari Arsip RUTH!`);
+    await loadData();
+  };
+
+  const handleBulkPermanentDeleteRuth = async (ids: string[]) => {
+    const res = await authFetch('/api/ruth/arsip/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      const msg = data.error || data.message || 'Gagal menghapus permanen data terpilih';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    showToast(`${data.deletedCount ?? ids.length} data arsip RUTH telah dihapus permanen.`);
+    await loadData();
+  };
+
+  const handleBulkDeleteAuditLogs = async (ids: string[]) => {
+    const res = await authFetch('/api/security/audit-logs/bulk-delete', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ids }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.success) {
+      const msg = data.error || data.message || 'Gagal menghapus log audit terpilih';
+      showToast(msg, 'error');
+      throw new Error(msg);
+    }
+    showToast(`${data.deletedCount ?? ids.length} entri audit log telah dihapus permanen.`);
+    await loadData();
+  };
+
   // --- Security API Operations (Admin Only) ---
-  const handleCreateBackup = async (passphrase: string) => {
+  const handleCreateBackup = async (passphrase: string, scope?: 'ALL' | 'BOAS' | 'RUTH') => {
     const res = await authFetch('/api/security/backup', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passphrase, actor: currentUser }),
+      body: JSON.stringify({ passphrase, scope, actor: currentUser }),
     });
     const data = await res.json();
     if (data.success) {
@@ -1108,7 +1252,7 @@ export default function App() {
       loadData();
       return data;
     }
-    throw new Error(data.message);
+    throw new Error(data.error || data.message || 'Gagal membuat backup database');
   };
 
   const handleRestoreBackup = async (encryptedData: any, passphrase: string) => {
@@ -1123,7 +1267,7 @@ export default function App() {
       await loadData();
       return data;
     }
-    throw new Error(data.message);
+    throw new Error(data.error || data.message || 'Gagal memulihkan database');
   };
 
   const handleVerifyIntegrity = async () => {
@@ -1226,6 +1370,7 @@ export default function App() {
                   onClick={() => {
                     setForgotUsernameInput(loginUsername || '');
                     setForgotPasswordSuccessMessage(null);
+                    setForgotRecipients([]);
                     setIsForgotPasswordModalOpen(true);
                   }}
                   className="text-xs text-[#3E0F8D] hover:underline font-medium cursor-pointer"
@@ -1290,8 +1435,9 @@ export default function App() {
                   <div className="p-3 bg-purple-50 rounded-xl border border-purple-100 text-[11px] text-purple-900 text-left space-y-1">
                     <span className="font-bold block">Pemberitahuan telah masuk ke:</span>
                     <ul className="list-disc list-inside space-y-0.5 text-gray-700">
-                      <li>Admin BOAS (Kak Grace, Kak Lael)</li>
-                      <li>Admin RUTH (Kak Conny, Kak Lael)</li>
+                      {(forgotRecipients.length > 0 ? forgotRecipients : ['Administrator Terkait']).map((rec) => (
+                        <li key={rec}>{rec}</li>
+                      ))}
                     </ul>
                   </div>
                   <button
@@ -1299,6 +1445,7 @@ export default function App() {
                     onClick={() => {
                       setIsForgotPasswordModalOpen(false);
                       setForgotPasswordSuccessMessage(null);
+                      setForgotRecipients([]);
                     }}
                     className="w-full py-2.5 bg-[#3E0F8D] hover:bg-[#28095E] text-white text-xs font-bold rounded-xl transition-all cursor-pointer"
                   >
@@ -1308,8 +1455,9 @@ export default function App() {
               ) : (
                 <form onSubmit={handleForgotPasswordSubmit} className="py-4 space-y-3.5 text-xs text-left">
                   <p className="text-gray-600 leading-relaxed">
-                    Masukkan username atau alamat email Anda. Sistem akan memicu notifikasi prioritas kepada 
-                    <strong> Admin BOAS (Kak Grace, Kak Lael)</strong> dan <strong>Admin RUTH (Kak Conny, Kak Lael)</strong> untuk memproses reset password akun Anda.
+                    Masukkan username atau alamat email Anda. Permintaan akan diteruskan khusus kepada{' '}
+                    <strong>Admin BOAS</strong> untuk akun BOAS, <strong>Admin RUTH</strong> untuk akun RUTH, atau{' '}
+                    <strong>Head Admin</strong> untuk akun Admin.
                   </p>
 
                   <div>
@@ -1319,7 +1467,7 @@ export default function App() {
                     <input
                       type="text"
                       required
-                      placeholder="Contoh: KakGrace atau nama.anda@yayasan.org"
+                      placeholder="Contoh: username atau nama.anda@rumahruth.or.id"
                       value={forgotUsernameInput}
                       onChange={(e) => setForgotUsernameInput(e.target.value)}
                       className="w-full px-3 py-2 border border-gray-300 rounded-xl text-xs focus:ring-2 focus:ring-[#9564DD] focus:outline-none"
@@ -1494,6 +1642,13 @@ export default function App() {
                 canEdit={canEdit}
                 currentUser={currentUser}
                 onAccountInfoSave={handleEditDaftarKonselor}
+                availableUsers={availableUsers}
+                canCreateAccount={
+                  currentUser.role === 'admin' ||
+                  currentUser.role === 'counselor_boas' ||
+                  Boolean(currentUser.permissions?.can_create_account)
+                }
+                onCreateLinkedAccount={handleCreateLinkedAccount}
               />
             )}
 
@@ -1505,6 +1660,15 @@ export default function App() {
                 onDelete={handleDeleteCalon}
                 isMaskedPHI={isMaskedPHI}
                 canEdit={canEdit}
+                daftarKonselor={daftarKonselor}
+                availableUsers={availableUsers}
+                canCreateAccount={
+                  currentUser.role === 'admin' ||
+                  currentUser.role === 'counselor_boas' ||
+                  Boolean(currentUser.permissions?.can_create_account)
+                }
+                isHeadAdmin={currentUser.role === 'admin'}
+                onCreateLinkedAccount={handleCreateLinkedAccount}
               />
             )}
 
@@ -1515,6 +1679,7 @@ export default function App() {
                 penjadwalanKlien={penjadwalanKlien}
                 daftarKonselor={daftarKonselor}
                 onAddFolder={handleAddFolder}
+                onEditFolder={handleEditFolder}
                 onDeleteFolder={handleDeleteFolder}
                 onAdd={handleAddLaporanSesi}
                 onEdit={handleEditLaporanSesi}
@@ -1545,6 +1710,8 @@ export default function App() {
                 archivedItems={archivedBoas}
                 onRestore={handleRestoreBoas}
                 onPermanentDelete={handlePermanentDeleteBoas}
+                onBulkRestore={handleBulkRestoreBoas}
+                onBulkPermanentDelete={handleBulkPermanentDeleteBoas}
                 isMaskedPHI={isMaskedPHI}
               />
             )}
@@ -1584,6 +1751,7 @@ export default function App() {
                 onDelete={handleDeleteJadwal}
                 isMaskedPHI={isMaskedPHI}
                 canEdit={canEdit}
+                currentUser={currentUser}
               />
             )}
 
@@ -1595,6 +1763,8 @@ export default function App() {
                 archivedItems={archivedRuth}
                 onRestore={handleRestoreRuth}
                 onPermanentDelete={handlePermanentDeleteRuth}
+                onBulkRestore={handleBulkRestoreRuth}
+                onBulkPermanentDelete={handleBulkPermanentDeleteRuth}
                 isMaskedPHI={isMaskedPHI}
               />
             )}
@@ -1609,6 +1779,7 @@ export default function App() {
                 userRole={currentUser.role}
                 currentUser={currentUser}
                 availableUsers={availableUsers}
+                daftarKonselor={daftarKonselor}
                 passwordResetRequests={passwordResetRequests}
                 onRefreshUsers={loadData}
                 onRefreshPasswordResetRequests={loadData}
@@ -1619,8 +1790,14 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'audit-logs' && (currentUser.role === 'admin' || currentUser.permissions?.can_view_audit_trail) && (
-              <AuditLogsView logs={auditLogs} currentUser={currentUser} showToast={showToast} />
+            {activeTab === 'audit-logs' && currentUser.role === 'admin' && (
+              <AuditLogsView
+                logs={auditLogs}
+                currentUser={currentUser}
+                appMode={appMode}
+                showToast={showToast}
+                onBulkDelete={handleBulkDeleteAuditLogs}
+              />
             )}
             </div>
           </Suspense>
