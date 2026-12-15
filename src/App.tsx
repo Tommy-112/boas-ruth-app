@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { Navbar } from './components/Navbar';
 import { HamburgerMenuDrawer } from './components/HamburgerMenuDrawer';
 import { KonselorAccountInfoModal } from './components/boas/KonselorAccountInfoModal';
-import { setAuthToken, getAuthToken, clearAuthToken } from './utils/authFetch';
+import { setAuthToken, getAuthToken, clearAuthToken, setOnSessionExpiredHandler } from './utils/authFetch';
 import { setActiveSearchContext } from './utils/searchHistory';
 
 const PenjadwalanKlienView = lazy(() => import('./components/boas/PenjadwalanKlienView').then((m) => ({ default: m.PenjadwalanKlienView })));
@@ -41,12 +41,16 @@ import {
   Lock, 
   AlertCircle,
   CheckCircle2,
+  Clock,
   Eye,
   EyeOff,
   X,
   KeyRound,
   Send
 } from 'lucide-react';
+
+const INACTIVITY_TIMEOUT_MS = 15 * 60 * 1000;
+const ACTIVE_PING_INTERVAL_MS = 2 * 60 * 1000;
 
 export default function App() {
   // Authentication & Session State
@@ -55,7 +59,11 @@ export default function App() {
   const [loginPassword, setLoginPassword] = useState('');
   const [showLoginPassword, setShowLoginPassword] = useState(false);
   const [loginError, setLoginError] = useState('');
+  const [sessionTimeoutNotice, setSessionTimeoutNotice] = useState('');
   const [isLoggingIn, setIsLoggingIn] = useState(false);
+  const lastActivityRef = useRef<number>(Date.now());
+  const lastPingRef = useRef<number>(Date.now());
+  const isLoggingOutRef = useRef<boolean>(false);
 
   const emptyUser: UserAccount = {
     id: '',
@@ -121,7 +129,7 @@ export default function App() {
       kelamin: 'P',
       no_wa: '',
       email: currentUser.email || '',
-      posisi: currentUser.role === 'admin' ? 'Head Admin' : 'Konselor BOAS',
+      posisi: currentUser.role === 'admin' ? 'Head Admin' : 'Konselor',
       status_aktif: 'Aktif',
       keahlian_spesialisasi: '',
       alamat: '',
@@ -225,7 +233,64 @@ export default function App() {
     });
   }, [currentUser?.id, currentUser?.username, appMode, activeTab]);
 
-  const authFetch = useCallback((url: string, init?: RequestInit) => {
+  const performLogout = useCallback((reason: 'manual' | 'idle_timeout' = 'manual') => {
+    if (isLoggingOutRef.current) return;
+    isLoggingOutRef.current = true;
+
+    const currentToken = getAuthToken();
+    if (currentToken) {
+      fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${currentToken}`,
+        },
+        body: JSON.stringify({ reason }),
+        keepalive: true,
+      }).catch(() => {});
+    }
+
+    clearAuthToken();
+    setIsAuthenticated(false);
+    setCurrentUser({
+      id: '',
+      username: '',
+      name: '',
+      email: '',
+      role: 'security_auditor',
+      mode: 'BOAS',
+      avatar: '',
+    });
+    setAvailableUsers([]);
+    setPenjadwalanKlien([]);
+    setCalonKonselor([]);
+    setDaftarKonselor([]);
+    setFoldersKlien([]);
+    setLaporanSesiKonseling([]);
+    setFormulirKlien([]);
+    setDataPengasuh([]);
+    setDataBayi([]);
+    setJadwalPengasuh([]);
+    setArchivedBoas([]);
+    setArchivedRuth([]);
+    setAuditLogs([]);
+    setPasswordResetRequests([]);
+    setLoginUsername('');
+    setLoginPassword('');
+    setLoginError('');
+    setToastMessage(null);
+    setIsMobileMenuOpen(false);
+    setIsNavbarAccountModalOpen(false);
+    setNavbarAccountTarget(null);
+    setIsForgotPasswordModalOpen(false);
+    setSessionTimeoutNotice(
+      reason === 'idle_timeout'
+        ? 'Sesi Anda telah berakhir otomatis karena tidak ada aktivitas selama 15 menit. Silakan login kembali untuk keamanan data.'
+        : ''
+    );
+  }, []);
+
+  const authFetch = useCallback(async (url: string, init?: RequestInit) => {
     const token = getAuthToken();
     const existingHeaders = (init?.headers || {}) as Record<string, string>;
     const headers: Record<string, string> = {
@@ -234,8 +299,104 @@ export default function App() {
     if (token) {
       headers['Authorization'] = `Bearer ${token}`;
     }
-    return fetch(url, { ...init, headers });
-  }, []);
+    const response = await fetch(url, { ...init, headers });
+    if (
+      token &&
+      response.status === 401 &&
+      !url.includes('/api/auth/login') &&
+      !url.includes('/api/auth/logout')
+    ) {
+      performLogout('idle_timeout');
+    }
+    return response;
+  }, [performLogout]);
+
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setOnSessionExpiredHandler(null);
+      return;
+    }
+
+    isLoggingOutRef.current = false;
+    const nowInit = Date.now();
+    lastActivityRef.current = nowInit;
+    lastPingRef.current = nowInit;
+
+    setOnSessionExpiredHandler(() => {
+      performLogout('idle_timeout');
+    });
+
+    const handleUserActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityRef.current >= INACTIVITY_TIMEOUT_MS) {
+        performLogout('idle_timeout');
+        return;
+      }
+      lastActivityRef.current = now;
+    };
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastActivityRef.current >= INACTIVITY_TIMEOUT_MS) {
+        performLogout('idle_timeout');
+      }
+    };
+
+    const activityEvents: (keyof WindowEventMap)[] = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+    activityEvents.forEach((evt) =>
+      window.addEventListener(evt, handleUserActivity, { passive: true })
+    );
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
+    const intervalId = window.setInterval(() => {
+      const now = Date.now();
+      const idleElapsed = now - lastActivityRef.current;
+
+      if (idleElapsed >= INACTIVITY_TIMEOUT_MS) {
+        performLogout('idle_timeout');
+        return;
+      }
+
+      if (
+        idleElapsed < ACTIVE_PING_INTERVAL_MS &&
+        now - lastPingRef.current >= ACTIVE_PING_INTERVAL_MS
+      ) {
+        lastPingRef.current = now;
+        const token = getAuthToken();
+        if (token) {
+          fetch('/api/auth/ping', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}` },
+          })
+            .then((res) => {
+              if (res.status === 401) {
+                performLogout('idle_timeout');
+              }
+            })
+            .catch(() => {});
+        }
+      }
+    }, 10000);
+
+    return () => {
+      setOnSessionExpiredHandler(null);
+      window.clearInterval(intervalId);
+      activityEvents.forEach((evt) =>
+        window.removeEventListener(evt, handleUserActivity)
+      );
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+    };
+  }, [isAuthenticated, performLogout]);
 
   // Fetch all initial data from backend API based on user role permissions
   const loadData = useCallback(async () => {
@@ -366,6 +527,11 @@ export default function App() {
         } else {
           setActiveTab('dashboard');
         }
+        isLoggingOutRef.current = false;
+        const now = Date.now();
+        lastActivityRef.current = now;
+        lastPingRef.current = now;
+        setSessionTimeoutNotice('');
         setIsAuthenticated(true);
         setLoginUsername('');
         setLoginPassword('');
@@ -379,29 +545,9 @@ export default function App() {
     }
   };
 
-  const handleLogout = () => {
-    clearAuthToken();
-    setIsAuthenticated(false);
-    setCurrentUser(emptyUser);
-    setAvailableUsers([]);
-    setPenjadwalanKlien([]);
-    setCalonKonselor([]);
-    setDaftarKonselor([]);
-    setFoldersKlien([]);
-    setLaporanSesiKonseling([]);
-    setFormulirKlien([]);
-    setDataPengasuh([]);
-    setDataBayi([]);
-    setJadwalPengasuh([]);
-    setArchivedBoas([]);
-    setArchivedRuth([]);
-    setAuditLogs([]);
-    setPasswordResetRequests([]);
-    setLoginUsername('');
-    setLoginPassword('');
-    setLoginError('');
-    setIsMobileMenuOpen(false);
-  };
+  const handleLogout = useCallback(() => {
+    performLogout('manual');
+  }, [performLogout]);
 
   const handleForgotPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -435,7 +581,7 @@ export default function App() {
   // App mode switching with strict permission checks
   const handleSwitchMode = (mode: AppMode) => {
     if (isBoasCounselorUser(currentUser) && mode === 'RUTH') {
-      showToast('Akses Ditolak: Konselor BOAS tidak memiliki izin ke modul RUTH', 'error');
+      showToast('Akses Ditolak: Akun Konselor tidak memiliki izin ke modul Pengasuhan Bayi RUTH', 'error');
       return;
     }
     if (currentUser.role === 'counselor_boas' && mode === 'RUTH') {
@@ -459,7 +605,7 @@ export default function App() {
     if (isBoasCounselorUser(currentUser)) {
       const counselorAllowedTabs: ActiveTab[] = ['dashboard', 'laporan-sesi-konseling'];
       if (!counselorAllowedTabs.includes(tab)) {
-        showToast('Akses Ditolak: Konselor BOAS hanya memiliki akses ke Dashboard Kalender & Laporan Konseling', 'error');
+        showToast('Akses Ditolak: Konselor hanya memiliki akses ke Dashboard Kalender & Laporan Konseling', 'error');
         return;
       }
       setActiveTab(tab);
@@ -650,7 +796,7 @@ export default function App() {
       const data = await res.json();
       if (data.success) {
         setDaftarKonselor((prev) => [data.data, ...prev]);
-        showToast('Konselor berhasil ditambahkan ke Daftar Konselor BOAS');
+        showToast('Konselor berhasil ditambahkan ke Daftar Konselor');
         loadData();
         return data.data;
       } else {
@@ -1314,6 +1460,16 @@ export default function App() {
           >
             <h1 className="text-lg font-bold text-gray-900 text-center">Login</h1>
 
+            {sessionTimeoutNotice && (
+              <div
+                id="session-timeout-notice"
+                className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-2.5 flex items-start gap-2"
+              >
+                <Clock className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                <span>{sessionTimeoutNotice}</span>
+              </div>
+            )}
+
             {loginError && (
               <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded p-2 text-center">
                 {loginError}
@@ -1604,6 +1760,7 @@ export default function App() {
                 daftarKonselor={daftarKonselor}
                 dataPengasuh={dataPengasuh}
                 dataBayi={dataBayi}
+                passwordResetRequests={passwordResetRequests}
                 currentUser={currentUser}
                 canEdit={canEdit}
                 isMaskedPHI={isMaskedPHI}
