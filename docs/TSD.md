@@ -63,12 +63,16 @@ Aplikasi dibangun dengan pola arsitektur full-stack monolitik terpadu di mana sa
 | **Kriptografi** | Modul Keamanan (`server/crypto.ts`) | Node.js `crypto` (scrypt, HMAC-SHA256, AES-256-GCM, PBKDF2-SHA256) | Hashing kata sandi, tanda tangan token sesi, `data_hash` integritas rekaman, dan enkripsi snapshot backup. |
 | **Persistensi Data** | PostgreSQL Pool dan Store (`server/db.ts`) | `pg` Pool (maksimal 10 koneksi), SQL DDL | Penyimpanan relasional 15 tabel, inisialisasi skema otomatis, dan pembersihan jadwal RUTH berkala. |
 
-### 2.3 Diagram Alir Logika Sistem (System Logic Flowchart)
-Diagram berikut memetakan alur autentikasi pengguna, percabangan modul BOAS dan RUTH, pengolahan masukan data, validasi integritas, hingga penyimpanan ke basis data:
+### 2.3 Diagram Arsitektur Teknis dan Alur Logika Sistem
+Diagram arsitektur teknis berikut menggambarkan alur komunikasi antara peramban klien (React 19 SPA), server aplikasi Node.js/Express (`dist/server.cjs`), basis data PostgreSQL 14+, serta layanan eksternal:
 
-![Diagram Alir Logika Sistem dan Pemrosesan Data](assets/flowchart_sistem.png)
+![Arsitektur Teknis Sistem Monolitik Full-Stack](assets/06_arsitektur_sistem_tsd.png)
 
-*(Catatan: Diagram arsitektur deployment/jaringan dan sequence diagram rinci integrasi akan dilengkapi pada revisi infrastruktur setelah lingkungan hosting final ditetapkan: TBA).*
+Untuk alur logika bisnis dan pemrosesan data terperinci per domain (autentikasi gagal/berhasil, validasi integritas `data_hash`, ekspor PDF/WA, dan retensi data), merujuk pada diagram alir operasional berikut:
+
+![Flowchart To-Be Domain BOAS dan Keamanan](assets/04_flowchart_to_be_boas.png)
+
+![Flowchart To-Be Domain RUTH](assets/05_flowchart_to_be_ruth.png)
 
 ---
 

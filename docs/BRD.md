@@ -108,27 +108,39 @@ Catatan penting: Pengasuh bayi (babysitter) dikelola sebagai **entitas data oper
 | `security_auditor` | Auditor Keamanan | Audit (Baca Terbatas) | Melihat ringkasan keamanan dan jejak audit sistem secara terbatas (read-only). |
 
 ### 4.3 Ringkasan Use Case per Aktor
-- **Head Admin:** Login, mengelola akun pengguna dan persetujuan reset kata sandi, memantau log audit dan integritas data, membuat dan memulihkan cadangan data, serta mengakses seluruh modul BOAS dan RUTH.
-- **Admin BOAS:** Login, menarik data formulir klien atau calon konselor dari CSV Google Form, menyeleksi calon konselor dan membuat akun tertaut, menjadwalkan sesi konseling, mengelola folder klien, dan mengarsipkan kasus selesai.
-- **Konselor BOAS:** Login, melihat jadwal konseling pribadi, menghubungkan Google Calendar, mencatat laporan sesi konseling pada folder klien yang ditugaskan, dan mengekspor PDF logbook jika sesi telah selesai.
-- **Admin / Koordinator RUTH:** Login, mengelola data bayi asuhan dan data pengasuh, menyusun jadwal shift 24 jam, memantau cakupan bayi dan jam kerja pengasuh, mengekspor jadwal mingguan (PDF/CSV), mengirim draf jadwal via tautan WhatsApp, dan mengelola arsip RUTH.
+
+![Use Case Diagram Sistem Manajemen Terpadu BOAS dan RUTH](assets/03_use_case_diagram.png)
+
+- **Head Admin (`admin`):** Login, mengelola akun pengguna dan persetujuan reset kata sandi, memantau log audit dan integritas data, membuat dan memulihkan cadangan data, serta mengakses seluruh modul BOAS dan RUTH.
+- **Admin BOAS (`counselor_boas`):** Login, menarik data formulir klien atau calon konselor dari CSV Google Form, menyeleksi calon konselor dan membuat akun tertaut, menjadwalkan sesi konseling, mengelola folder klien, dan mengarsipkan kasus selesai.
+- **Konselor BOAS (`boas_counselor` / `counselor`):** Login, melihat jadwal konseling pribadi, menghubungkan Google Calendar, mencatat laporan sesi konseling pada folder klien yang ditugaskan, dan mengekspor PDF logbook jika sesi telah selesai.
+- **Petugas Intake (`boas_intake`):** Login dan mengelola pengisian serta pembaruan formulir intake pendaftaran klien BOAS.
+- **Admin / Koordinator RUTH (`counselor_ruth` / `ruth_coordinator`):** Login, mengelola data bayi asuhan dan data pengasuh, menyusun jadwal shift 24 jam, memantau cakupan bayi dan jam kerja pengasuh, mengekspor jadwal mingguan (PDF/CSV), mengirim draf jadwal via tautan WhatsApp, dan mengelola arsip RUTH.
+- **Auditor Keamanan (`security_auditor`):** Login dan meninjau jejak audit sistem serta status integritas data secara *read-only*.
 
 ---
 
 ## 5. Alur Proses Bisnis (Business Process Flow)
 
 ### 5.1 Peta Proses Bisnis Level 0
-1. **Proses Manajemen Akses dan Keamanan:** Autentikasi pengguna, pengelolaan akun dan reset kata sandi, pencatatan log audit, serta pencadangan dan pemulihan data.
+
+![Peta Proses Bisnis Level 0 BOAS dan RUTH](assets/01_peta_proses_level0.png)
+
+1. **Proses Manajemen Akses dan Keamanan:** Autentikasi pengguna, pengelolaan akun dan reset kata sandi, pencatatan log audit, serta pencadangan dan pemulihan data terenkripsi.
 2. **Proses Pelayanan Konseling (BOAS):** Penerimaan dan skrining calon konselor, penerimaan formulir intake klien, triase dan penjadwalan sesi, dokumentasi laporan sesi per folder klien, serta pengarsipan.
 3. **Proses Operasional Shelter (RUTH):** Registrasi bayi asuhan, pendataan pengasuh, penyusunan roster shift 24 jam, validasi cakupan pengasuhan, distribusi jadwal WhatsApp, dan pengarsipan.
 
 ### 5.2 Alur Kondisi Saat Ini (As-Is)
 Pada kondisi sebelum sistem diterapkan, formulir klien diterima melalui Google Form lalu disalin manual ke spreadsheet, penjadwalan dilakukan lewat pesan WhatsApp tanpa deteksi bentrok, catatan sesi disimpan terpisah di dokumen lokal masing-masing konselor, dan jadwal shift pengasuh RUTH disusun manual di spreadsheet mingguan.
 
-### 5.3 Alur Kondisi Target (To-Be) dan Diagram Alir Sistem
-Diagram alir di bawah ini menggambarkan alur utama operasional pada modul BOAS dan RUTH mulai dari proses masuk (login), pengisian atau pembaruan data per modul, validasi integritas data, hingga penyimpanan ke basis data. Proses pendukung seperti administrasi Head Admin, manajemen reset kata sandi, ekspor PDF, penolakan login gagal, dan backup/restore dijelaskan pada bagian Kebutuhan Fungsional.
+![Flowchart Kondisi Saat Ini As-Is](assets/02_flowchart_as_is.png)
 
-![Diagram Alir Sistem Operasional BOAS dan RUTH](assets/flowchart_sistem.png)
+### 5.3 Alur Kondisi Target (To-Be) per Domain
+Untuk keterbacaan yang optimal, diagram alir kondisi target (To-Be) dipecah menjadi dua diagram beresolusi tinggi dengan pemisahan peran (*swimlane*), mencakup jalur gagal login, simbol Start/End, seluruh proses validasi, ekspor PDF/WhatsApp, serta pemeliharaan integritas data:
+
+![Flowchart To-Be Autentikasi, Keamanan dan Domain BOAS](assets/04_flowchart_to_be_boas.png)
+
+![Flowchart To-Be Operasional Shelter Bayi Domain RUTH](assets/05_flowchart_to_be_ruth.png)
 
 ---
 
